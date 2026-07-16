@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>🦖 Dino Derby - 참가</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, 'Pretendard', sans-serif; background: #0b0f19; color:#f3f4f6; }
+  .dino-card { transition: all 0.15s ease; }
+  .dino-card.selected { border-color:#f59e0b !important; background: rgba(245,158,11,0.12) !important; transform: scale(1.02); }
+  .tap-btn:active { transform: scale(0.94); }
+  .cooldown-overlay { position:absolute; inset:0; background: rgba(0,0,0,0.55); display:flex; align-items:center; justify-content:center; font-weight:900; font-size:1.1rem; border-radius:inherit; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- 입장 화면 -->
+  <div id="join-screen" class="flex-1 flex flex-col items-center justify-center p-6">
+    <div class="text-5xl mb-3">🦖🦕🦴🐊</div>
+    <h1 class="text-2xl font-black text-amber-400 mb-1">DINO DERBY</h1>
+    <p class="text-xs text-gray-500 mb-8">사내 공룡경주 이벤트에 참가하세요</p>
+    <input id="name-input" type="text" maxlength="12" placeholder="닉네임 입력 (예: 지연)" class="w-full max-w-xs bg-gray-900 border border-gray-700 rounded-xl px-4 py-3.5 text-center focus:outline-none focus:ring-2 focus:ring-amber-500 mb-3">
+    <button onclick="joinGame()" class="w-full max-w-xs bg-gradient-to-r from-amber-500 to-red-500 text-gray-950 font-black py-3.5 rounded-xl shadow-lg tap-btn">
+      입장하기
+    </button>
+  </div>
+
+  <!-- 메인 화면 (입장 후) -->
+  <div id="main-screen" class="hidden flex-1 flex flex-col p-4 max-w-md mx-auto w-full">
+    <div class="flex items-center justify-between mb-4">
+      <p class="text-sm text-gray-400">👋 <span id="my-name" class="text-amber-400 font-bold"></span>님</p>
+      <div id="phase-chip" class="bg-gray-800 border border-gray-700 rounded-full px-3 py-1 text-xs font-bold text-amber-300">대기중</div>
+    </div>
+
+    <!-- 베팅(공룡선택) 패널 -->
+    <div id="pick-panel" class="space-y-3">
+      <p class="text-xs text-gray-500 mb-1">누구에게 배팅할까요? 탭해서 선택하세요.</p>
+      <div id="dino-pick-list" class="grid grid-cols-1 gap-3"></div>
+    </div>
+
+    <!-- 카운트다운 -->
+    <div id="countdown-block" class="hidden text-center py-10">
+      <p class="text-gray-400 mb-2">베팅 마감까지</p>
+      <p id="pick-countdown" class="text-7xl font-black text-red-500">5</p>
+    </div>
+
+    <!-- 레이스 진행중: 응원/야유 -->
+    <div id="race-controls" class="hidden flex-1 flex flex-col">
+      <div class="bg-gray-900/70 border border-gray-800 rounded-2xl p-4 mb-4 text-center">
+        <p class="text-xs text-gray-500 mb-1">내가 배팅한 공룡</p>
+        <p id="my-dino-label" class="text-lg font-black text-amber-400">-</p>
+        <p id="my-dino-pos" class="text-xs text-gray-400 mt-1"></p>
+      </div>
+
+      <button id="cheer-btn" onclick="doCheer()" class="relative overflow-hidden w-full bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-xl py-6 rounded-2xl shadow-lg tap-btn mb-4">
+        📣 응원하기 (+5m)
+        <div id="cheer-cooldown" class="cooldown-overlay hidden"></div>
+      </button>
+
+      <p class="text-xs text-gray-500 mb-2 text-center">다른 공룡한테 야유 보내기 (20% 확률로 미끄러짐)</p>
+      <div id="boo-target-list" class="grid grid-cols-3 gap-2"></div>
+
+      <div class="mt-4 bg-gray-900/50 border border-gray-800 rounded-xl p-3 max-h-32 overflow-y-auto">
+        <div id="mini-feed" class="space-y-1 text-[11px] text-gray-400"></div>
+      </div>
+    </div>
+
+    <!-- 결과 -->
+    <div id="finish-block" class="hidden text-center py-8">
+      <p class="text-2xl mb-4">🏆 레이스 종료!</p>
+      <div id="finish-result" class="space-y-2 text-left"></div>
+      <p class="text-xs text-gray-500 mt-6">진행자가 새 레이스를 시작할 때까지 기다려주세요...</p>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let dinoRoster = [];
+    let myDinoId = null;
+    let currentPhase = 'lobby';
+    let cheerCooldownTimer = null;
+    let booCooldownUntil = 0;
+
+    function joinGame() {
+      const name = document.getElementById('name-input').value.trim();
+      if (!name) { alert('닉네임을 입력해주세요!'); return; }
+      socket.emit('join', { name });
+      document.getElementById('my-name').innerText = name;
+      document.getElementById('join-screen').classList.add('hidden');
+      document.getElementById('main-screen').classList.remove('hidden');
+    }
+
+    socket.on('dinoRoster', (roster) => {
+      dinoRoster = roster;
+      renderPickList();
+      renderBooTargets();
+    });
+
+    function renderPickList() {
+      const list = document.getElementById('dino-pick-list');
+      list.innerHTML = dinoRoster.map((d) => `
+        <button onclick="pickDino('${d.id}')" id="pick-${d.id}" class="dino-card text-left bg-gray-900 border-2 border-gray-800 rounded-2xl p-4 tap-btn">
+          <div class="flex items-center gap-3 mb-1">
+            <span class="text-3xl">${d.emoji}</span>
+            <span class="font-black text-lg">${d.name}</span>
+          </div>
+          <p class="text-[11px] text-gray-500">${d.personality.join(' · ')}</p>
+        </button>
+      `).join('');
+    }
+
+    function renderBooTargets() {
+      const list = document.getElementById('boo-target-list');
+      list.innerHTML = dinoRoster.map((d) => `
+        <button onclick="doBoo('${d.id}')" id="boo-${d.id}" class="relative bg-gray-800 border border-gray-700 rounded-xl py-3 text-center tap-btn">
+          <div class="text-xl">${d.emoji}</div>
+          <div class="text-[10px] text-gray-400">${d.name}</div>
+          <div id="boo-cooldown-${d.id}" class="cooldown-overlay hidden text-xs"></div>
+        </button>
+      `).join('');
+    }
+
+    function pickDino(dinoId) {
+      if (currentPhase !== 'lobby' && currentPhase !== 'betting') return;
+      myDinoId = dinoId;
+      socket.emit('chooseDino', { dinoId });
+      document.querySelectorAll('.dino-card').forEach((el) => el.classList.remove('selected'));
+      document.getElementById('pick-' + dinoId).classList.add('selected');
+    }
+
+    function doCheer() {
+      if (!myDinoId) { alert('먼저 공룡을 선택해주세요!'); return; }
+      socket.emit('cheer');
+      startCooldownOverlay('cheer-cooldown', 3500, document.getElementById('cheer-btn'));
+    }
+
+    function doBoo(targetDinoId) {
+      if (targetDinoId === myDinoId) return;
+      socket.emit('boo', { targetDinoId });
+      startCooldownOverlay('boo-cooldown-' + targetDinoId, 5000, document.getElementById('boo-' + targetDinoId));
+      document.querySelectorAll('[id^="boo-cooldown-"]').forEach((el) => {
+        // 다른 대상들도 동일 쿨다운 적용 (한번 야유하면 잠깐 전체 쉬는 구조)
+      });
+    }
+
+    function startCooldownOverlay(elId, ms, btnEl) {
+      const overlay = document.getElementById(elId);
+      if (!overlay) return;
+      let remain = Math.ceil(ms / 1000);
+      overlay.classList.remove('hidden');
+      overlay.innerText = remain + 's';
+      btnEl.style.opacity = '0.6';
+      const timer = setInterval(() => {
+        remain -= 1;
+        if (remain <= 0) {
+          clearInterval(timer);
+          overlay.classList.add('hidden');
+          btnEl.style.opacity = '1';
+        } else {
+          overlay.innerText = remain + 's';
+        }
+      }, 1000);
+    }
+
+    function setPhaseUI(phase) {
+      currentPhase = phase;
+      const labels = { lobby: '참가자 모집중', betting: '베팅 마감중', racing: '🔥 레이스중', finished: '🏆 종료' };
+      document.getElementById('phase-chip').innerText = labels[phase] || phase;
+
+      document.getElementById('pick-panel').classList.toggle('hidden', phase === 'racing' || phase === 'finished' || phase === 'betting');
+      document.getElementById('countdown-block').classList.toggle('hidden', phase !== 'betting');
+      document.getElementById('race-controls').classList.toggle('hidden', phase !== 'racing');
+      document.getElementById('finish-block').classList.toggle('hidden', phase !== 'finished');
+
+      if (phase === 'lobby') {
+        myDinoId = null;
+        document.querySelectorAll('.dino-card').forEach((el) => el.classList.remove('selected'));
+      }
+    }
+
+    socket.on('state', (state) => {
+      setPhaseUI(state.phase);
+
+      if (state.phase === 'betting') {
+        document.getElementById('pick-countdown').innerText = state.countdown;
+      }
+
+      if (state.phase === 'racing' && myDinoId) {
+        const mine = state.dinos.find((d) => d.id === myDinoId);
+        if (mine) {
+          const roster = dinoRoster.find((d) => d.id === myDinoId);
+          document.getElementById('my-dino-label').innerText = (roster ? roster.emoji + ' ' + roster.name : myDinoId);
+          document.getElementById('my-dino-pos').innerText = Math.round(mine.position) + 'm / ' + state.trackLength + 'm';
+        }
+      }
+
+      if (state.phase === 'finished' && state.results) {
+        const medals = ['👑', '🥈', '🥉', '4️⃣'];
+        document.getElementById('finish-result').innerHTML = state.results.map((r, i) => `
+          <div class="flex items-center justify-between bg-gray-800/60 rounded-xl px-4 py-2">
+            <span>${medals[i] || (i+1)} ${r.emoji} ${r.name}</span>
+            <span class="text-amber-400 font-bold text-sm">${r.position}m</span>
+          </div>
+        `).join('');
+      }
+
+      const miniFeed = document.getElementById('mini-feed');
+      miniFeed.innerHTML = state.feed.slice(0, 8).map((f) => `<div>${f.text}</div>`).join('');
+    });
+  </script>
+</body>
+</html>

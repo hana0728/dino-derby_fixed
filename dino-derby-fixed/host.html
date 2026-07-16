@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🦖 Dino Derby - HOST</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Pretendard:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+  body { font-family: 'Pretendard', sans-serif; background: radial-gradient(circle at 50% 0%, #16213e 0%, #0b0f19 70%); color: #f3f4f6; }
+  .title-font { font-family: 'Black Han Sans', sans-serif; letter-spacing: 1px; }
+  .lane { position: relative; height: 64px; background: linear-gradient(90deg,#1a2f1a,#0f1f0f); border-radius: 12px; overflow: hidden; border: 2px solid #2d4a2d; }
+  .lane::after { content:''; position:absolute; right:8%; top:0; bottom:0; width:4px; background: repeating-linear-gradient(0deg,#fff,#fff 6px,#000 6px,#000 12px); }
+  .dino-runner { position:absolute; top:50%; transform: translateY(-50%); font-size: 2.2rem; transition: left 0.32s linear; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.6)); }
+  .status-badge { position:absolute; top:-6px; right:6px; font-size:0.65rem; padding:1px 6px; border-radius:9999px; font-weight:800; }
+  .feed-item { animation: slideIn 0.25s ease-out; }
+  @keyframes slideIn { from { opacity:0; transform: translateX(-10px); } to { opacity:1; transform: translateX(0); } }
+  .commentary-item { animation: fadeIn 0.3s ease-out; }
+  @keyframes fadeIn { from { opacity:0; } to { opacity:1; } }
+  ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background:#374151; border-radius:3px; }
+</style>
+</head>
+<body class="min-h-screen p-6">
+
+  <div class="max-w-7xl mx-auto">
+    <div class="flex items-center justify-between mb-6">
+      <h1 class="title-font text-4xl text-amber-400">🦖 DINO DERBY</h1>
+      <div class="flex items-center gap-3">
+        <div class="bg-gray-900/80 border border-gray-700 rounded-xl px-4 py-2 text-sm">
+          <i class="fa-solid fa-users mr-1 text-emerald-400"></i>
+          참가자 <span id="player-count" class="font-black text-emerald-400">0</span>명
+        </div>
+        <div id="phase-badge" class="bg-gray-800 border border-gray-700 rounded-xl px-4 py-2 text-sm font-black text-amber-300">대기중</div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- 레이스 트랙 (좌측 2/3) -->
+      <div class="lg:col-span-2 space-y-6">
+
+        <!-- 참가 QR / 대기화면 -->
+        <div id="lobby-panel" class="bg-gray-900/70 border border-gray-800 rounded-3xl p-8 text-center">
+          <p class="text-gray-400 mb-4">아래 QR코드를 스캔하거나 주소를 입력해서 참가하세요</p>
+          <img id="qr-img" class="mx-auto rounded-xl border-4 border-gray-800 mb-4" width="200" height="200">
+          <p id="join-url" class="text-amber-400 font-bold text-lg"></p>
+          <button onclick="hostStartBetting()" class="mt-6 bg-gradient-to-r from-amber-500 to-red-500 hover:scale-105 transition-all text-gray-950 font-black text-xl px-10 py-4 rounded-2xl shadow-xl">
+            🏁 베팅 시작하기
+          </button>
+        </div>
+
+        <!-- 카운트다운 -->
+        <div id="countdown-panel" class="hidden bg-gray-900/70 border border-gray-800 rounded-3xl p-10 text-center">
+          <p class="text-gray-400 mb-2">베팅 마감까지</p>
+          <p id="countdown-num" class="title-font text-8xl text-red-500">5</p>
+        </div>
+
+        <!-- 레이스 트랙 -->
+        <div id="race-panel" class="hidden space-y-3"></div>
+
+        <!-- 결과 -->
+        <div id="result-panel" class="hidden bg-gray-900/70 border border-amber-500/40 rounded-3xl p-8 text-center">
+          <p class="text-2xl mb-4">🏆 최종 결과</p>
+          <div id="result-list" class="space-y-2 text-left max-w-md mx-auto"></div>
+          <button onclick="hostReset()" class="mt-6 bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-200 font-bold px-8 py-3 rounded-xl">
+            🔁 새 레이스 시작
+          </button>
+        </div>
+      </div>
+
+      <!-- 해설/피드 (우측 1/3) -->
+      <div class="space-y-4">
+        <div class="bg-gray-900/70 border border-gray-800 rounded-2xl p-4">
+          <p class="text-xs text-gray-500 font-bold mb-2">🎙️ AI 해설위원</p>
+          <div id="commentary-list" class="space-y-2 max-h-64 overflow-y-auto text-sm"></div>
+        </div>
+        <div class="bg-gray-900/70 border border-gray-800 rounded-2xl p-4">
+          <p class="text-xs text-gray-500 font-bold mb-2">💬 실시간 반응</p>
+          <div id="feed-list" class="space-y-1.5 max-h-80 overflow-y-auto text-xs"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let dinoRoster = [];
+    let trackLength = 100;
+
+    document.getElementById('join-url').innerText = window.location.origin + '/';
+    document.getElementById('qr-img').src = 'https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=' + encodeURIComponent(window.location.origin + '/');
+
+    function hostStartBetting() { socket.emit('hostStartBetting'); }
+    function hostReset() { socket.emit('hostReset'); }
+
+    socket.on('dinoRoster', (roster) => {
+      dinoRoster = roster;
+      buildTrackLanes();
+    });
+
+    function buildTrackLanes() {
+      const panel = document.getElementById('race-panel');
+      panel.innerHTML = dinoRoster.map((d) => `
+        <div class="lane" id="lane-${d.id}">
+          <div class="dino-runner" id="runner-${d.id}" style="left:2%;">${d.emoji}
+            <span class="status-badge hidden" id="status-${d.id}"></span>
+          </div>
+        </div>
+        <p class="text-xs text-gray-500 -mt-2 mb-2 ml-1">${d.emoji} ${d.name}</p>
+      `).join('');
+    }
+
+    function setPhasePanel(phase) {
+      document.getElementById('lobby-panel').classList.toggle('hidden', phase !== 'lobby');
+      document.getElementById('countdown-panel').classList.toggle('hidden', phase !== 'betting');
+      document.getElementById('race-panel').classList.toggle('hidden', phase !== 'racing' && phase !== 'finished');
+      document.getElementById('result-panel').classList.toggle('hidden', phase !== 'finished');
+
+      const badge = document.getElementById('phase-badge');
+      const labels = { lobby: '참가자 모집중', betting: '베팅 마감중', racing: '🔥 레이스 진행중', finished: '🏆 레이스 종료' };
+      badge.innerText = labels[phase] || phase;
+    }
+
+    socket.on('state', (state) => {
+      document.getElementById('player-count').innerText = state.playerCount;
+      setPhasePanel(state.phase);
+
+      if (state.phase === 'betting') {
+        document.getElementById('countdown-num').innerText = state.countdown;
+      }
+
+      if (state.phase === 'racing' || state.phase === 'finished') {
+        state.dinos.forEach((d) => {
+          const runner = document.getElementById('runner-' + d.id);
+          const statusEl = document.getElementById('status-' + d.id);
+          if (!runner) return;
+          const pct = Math.min(96, (d.position / state.trackLength) * 92 + 2);
+          runner.style.left = pct + '%';
+
+          if (d.status) {
+            statusEl.classList.remove('hidden');
+            const map = {
+              slip: ['bg-red-600', '미끄덩!'],
+              panic: ['bg-orange-500', '패닉!'],
+              buff: ['bg-emerald-500', '버프!'],
+              stunned: ['bg-purple-600', '기절'],
+            };
+            const [cls, txt] = map[d.status] || ['bg-gray-600', ''];
+            statusEl.className = 'status-badge ' + cls + ' text-white';
+            statusEl.innerText = txt;
+          } else {
+            statusEl.classList.add('hidden');
+          }
+        });
+      }
+
+      if (state.phase === 'finished' && state.results) {
+        const medals = ['👑', '🥈', '🥉', '4️⃣'];
+        document.getElementById('result-list').innerHTML = state.results.map((r, i) => `
+          <div class="flex items-center justify-between bg-gray-800/60 rounded-xl px-4 py-2">
+            <span>${medals[i] || (i+1)} ${r.emoji} ${r.name}</span>
+            <span class="text-amber-400 font-bold">${r.position}m</span>
+          </div>
+        `).join('');
+      }
+
+      const commentaryList = document.getElementById('commentary-list');
+      commentaryList.innerHTML = state.commentary.map((c) => `<div class="commentary-item text-amber-200">${c.text}</div>`).join('');
+
+      const feedList = document.getElementById('feed-list');
+      feedList.innerHTML = state.feed.map((f) => `<div class="feed-item text-gray-300">${f.text}</div>`).join('');
+    });
+  </script>
+</body>
+</html>
